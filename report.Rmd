@@ -1,0 +1,724 @@
+---
+title: "The Sedentary Athlete Paradox"
+author: "Saam Kavusi"
+date: "2026-11-11"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Introduction
+
+Physical activity is an important part of maintaining a healthy lifestyle, but exercising regularly does not necessarily mean someone spends less time sitting throughout the day. A person could spend an hour at the gym and still spend most of the remaining day sitting at work, studying, or relaxing.
+
+This made me curious about whether exercise alone tells the whole story. Specifically, I wanted to investigate whether adults who report similar amounts of recreational exercise have different body mass index (BMI) and waist circumference measurements depending on how much time they spend sitting.
+
+For this project, I used data from the CDC's 2017–2018 National Health and Nutrition Examination Survey (NHANES) to explore the relationship between daily sitting time, recreational exercise, BMI, and waist circumference. My goal is to determine whether sitting time is associated with these body measurements even after accounting for exercise levels, age, and gender.
+
+## Research Question
+
+Among adults who report recreational exercise, is spending more time sitting each day associated with higher BMI and waist circumference, even when accounting for weekly exercise levels, age, and gender?
+
+**Hypothesis:** I expect adults who report more daily sitting time to have higher BMI and waist circumference measurements, even when they report similar amounts of recreational exercise.
+
+## Data Sources and Preparation
+
+For this project, I used publicly available data from the CDC's 2017–2018 National Health and Nutrition Examination Survey (NHANES). NHANES collects information about the health, nutrition, and physical activity of people in the United States.
+
+I used three datasets from this survey:
+
+- **Physical Activity Questionnaire (PAQ_J):** Contains information about recreational exercise and daily sitting time.
+- **Body Measures (BMX_J):** Contains measurements such as BMI and waist circumference.
+- **Demographics (DEMO_J):** Contains participant information such as age and gender, along with survey design variables and sampling weights.
+
+I combined these datasets using the participant identification number (`SEQN`) so I could examine how sitting time and recreational exercise relate to BMI and waist circumference.
+
+```{r import-data, message=FALSE, warning=FALSE}
+# Loading the packages needed for the analysis
+# haven: Imports the NHANES datasets
+# ggplot2: Creates our graphs
+# survey: Handles NHANES sampling weights and survey design
+
+library(haven)
+library(ggplot2)
+library(survey)
+
+# Importing the NHANES physical activity, body measures, and demographic data
+activity <- read_xpt("data/PAQ_J.xpt")
+body <- read_xpt("data/BMX_J.xpt")
+demographics <- read_xpt("data/DEMO_J.xpt")
+```
+
+```{r create-clean-copies}
+# Creating copies of the original datasets so I can clean the data
+# without changing the original imported datasets
+
+activity_clean <- activity
+body_clean <- body
+demographics_clean <- demographics
+```
+
+```{r clean-sitting-time}
+# Replacing refused and unknown sitting time responses with NA
+# so they are not treated as actual minutes of sitting
+
+activity_clean$PAD680[
+  activity_clean$PAD680 %in% c(7777, 9999)
+] <- NA
+
+# Checking the sitting time values after cleaning
+summary(activity_clean$PAD680)
+```
+
+```{r clean-exercise}
+# Replacing refused and unknown exercise responses with NA
+# so they are not treated as actual exercise days or minutes
+
+activity_clean$PAQ655[
+  activity_clean$PAQ655 %in% c(77, 99)
+] <- NA
+
+activity_clean$PAD660[
+  activity_clean$PAD660 %in% c(7777, 9999)
+] <- NA
+
+activity_clean$PAQ670[
+  activity_clean$PAQ670 %in% c(77, 99)
+] <- NA
+
+activity_clean$PAD675[
+  activity_clean$PAD675 %in% c(7777, 9999)
+] <- NA
+
+# Checking the exercise variables after cleaning
+summary(activity_clean[c("PAQ655", "PAD660", "PAQ670", "PAD675")])
+```
+
+```{r vigorous-weekly-exercise}
+# Creating a variable to store weekly vigorous recreational exercise minutes
+activity_clean$vigorous_weekly <- NA_real_
+
+# Setting weekly vigorous exercise to zero for participants who reported none
+activity_clean$vigorous_weekly[activity_clean$PAQ650 == 2] <- 0
+
+# Calculating weekly minutes for participants who reported vigorous exercise
+activity_clean$vigorous_weekly[activity_clean$PAQ650 == 1] <-
+  activity_clean$PAQ655[activity_clean$PAQ650 == 1] *
+  activity_clean$PAD660[activity_clean$PAQ650 == 1]
+
+# Checking the calculated weekly vigorous exercise minutes
+summary(activity_clean$vigorous_weekly)
+```
+
+```{r moderate-weekly-exercise}
+# Creating a variable to store weekly moderate recreational exercise minutes
+activity_clean$moderate_weekly <- NA_real_
+
+# Setting weekly moderate exercise to zero for participants who reported none
+activity_clean$moderate_weekly[activity_clean$PAQ665 == 2] <- 0
+
+# Calculating weekly minutes for participants who reported moderate exercise
+activity_clean$moderate_weekly[activity_clean$PAQ665 == 1] <-
+  activity_clean$PAQ670[activity_clean$PAQ665 == 1] *
+  activity_clean$PAD675[activity_clean$PAQ665 == 1]
+
+# Checking the calculated weekly moderate exercise minutes
+summary(activity_clean$moderate_weekly)
+```
+
+```{r total-weekly-exercise}
+# Combining moderate and vigorous recreational exercise into one variable
+# Counting vigorous exercise minutes twice to get moderate-equivalent minutes
+
+activity_clean$total_weekly_exercise <-
+  activity_clean$moderate_weekly +
+  2 * activity_clean$vigorous_weekly
+
+# Checking the combined weekly exercise minutes
+summary(activity_clean$total_weekly_exercise)
+```
+
+
+```{r merge-data}
+# Combining the physical activity and body measurements datasets
+# using each participant's unique identification number
+
+project_data <- merge(
+  activity_clean,
+  body_clean,
+  by = "SEQN",
+  all.x = TRUE
+)
+
+# Adding demographic information to the combined dataset
+project_data <- merge(
+  project_data,
+  demographics_clean,
+  by = "SEQN",
+  all.x = TRUE
+)
+
+# Checking the dimensions of the combined dataset
+dim(project_data)
+```
+
+
+```{r create-analysis-data}
+# Keeping participants who reported recreational exercise and have
+# complete information for the variables used in our analysis
+
+analysis_data <- subset(
+  project_data,
+  total_weekly_exercise > 0 &
+    !is.na(total_weekly_exercise) &
+    !is.na(PAD680) &
+    !is.na(BMXBMI) &
+    !is.na(BMXWAIST) &
+    !is.na(RIDAGEYR) &
+    !is.na(RIAGENDR)
+)
+
+# Checking how many participants are included in our final analysis
+nrow(analysis_data)
+```
+
+
+```{r sitting-hours}
+# Converting daily sitting time from minutes to hours
+# to make the results easier to understand
+
+analysis_data$sitting_hours <- analysis_data$PAD680 / 60
+
+# Checking the sitting time values in hours
+summary(analysis_data$sitting_hours)
+```
+
+```{r exercise-groups}
+# Dividing participants into three groups based on their weekly
+# recreational exercise to compare people with different activity levels
+# Lower activity: 1 - 149 
+# Moderate activity: 150 - 299
+# Higher Activity: 300+
+
+analysis_data$exercise_group <- cut(
+  analysis_data$total_weekly_exercise,
+  breaks = c(0, 150, 300, Inf),
+  labels = c("Lower Activity", "Moderate Activity", "Higher Activity"),
+  right = FALSE
+)
+
+# Checking how many participants are in each exercise group
+table(analysis_data$exercise_group)
+```
+
+```{r sitting-groups}
+# Dividing participants into three groups based on daily sitting time
+# Low Sitting: Less than 4 hours per day
+# Moderate Sitting: 4 hours to less than 8 hours per day
+# High Sitting: 8 or more hours per day
+# These groups let me compare BMI and waist circumference between people
+# who report different amounts of sitting time
+
+analysis_data$sitting_group <- cut(
+  analysis_data$sitting_hours,
+  breaks = c(0, 4, 8, Inf),
+  labels = c("Low Sitting", "Moderate Sitting", "High Sitting"),
+  right = FALSE
+)
+
+# Checking how many participants are in each sitting group
+table(analysis_data$sitting_group)
+```
+
+For the exercise variables, I calculated weekly recreational exercise minutes by multiplying the number of days per week by the minutes spent exercising each day. I then created a combined exercise variable, counting vigorous exercise minutes twice to express activity in moderate-equivalent minutes.
+
+I also converted daily sitting time from minutes to hours to make the results easier to interpret.
+
+## Variables Used in the Analysis
+
+The NHANES datasets contain many variables, but I focused on the ones relevant to my research question.
+
+| Variable | Description |
+|---|---|
+| `SEQN` | Unique identification number used to match participants across datasets. |
+| `PAD680` | Minutes per day spent sitting or reclining, excluding sleep. |
+| `PAQ650` | Whether a participant performs vigorous recreational activities (1 = Yes, 2 = No). |
+| `PAQ655` | Number of days per week spent doing vigorous recreational activities. |
+| `PAD660` | Minutes per day spent doing vigorous recreational activities. |
+| `PAQ665` | Whether a participant performs moderate recreational activities (1 = Yes, 2 = No). |
+| `PAQ670` | Number of days per week spent doing moderate recreational activities. |
+| `PAD675` | Minutes per day spent doing moderate recreational activities. |
+| `BMXBMI` | Body mass index, measured in kg/m². |
+| `BMXWAIST` | Waist circumference, measured in centimeters. |
+| `RIDAGEYR` | Participant's age in years. |
+| `RIAGENDR` | Participant's recorded gender (1 = Male, 2 = Female). |
+| `WTMEC2YR` | Two-year examination sampling weight. |
+| `SDMVPSU` | Survey primary sampling unit identifier. |
+| `SDMVSTRA` | Survey stratum identifier. |
+
+## Exploratory Data Analysis
+
+I started by exploring the distribution of daily sitting time among the 2,476 participants included in my analysis. This helped me understand how much time participants typically spent sitting each day and whether there were any unusually high or low values.
+
+```{r sitting-histogram}
+# Creating a histogram to show how daily sitting time is distributed
+# Each bar represents a one-hour range of sitting time
+# The height of each bar shows how many participants fall into that range
+# This helps me identify common sitting times and unusually high values
+
+ggplot(analysis_data, aes(x = sitting_hours)) +
+  geom_histogram(
+    binwidth = 1,
+    fill = "steelblue",
+    color = "black"
+  ) +
+  labs(
+    title = "Distribution of Daily Sitting Time",
+    x = "Daily Sitting Time (Hours)",
+    y = "Number of Participants"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The histogram shows that most participants reported sitting between approximately 2 and 8 hours per day, with the highest concentration around 3 to 5 hours. The distribution is slightly right-skewed, meaning fewer participants reported longer sitting times. The average sitting time was approximately 5.5 hours per day, while the median was 5 hours. A small number of participants reported sitting for more than 16 hours per day, which I investigated later in my sensitivity analysis.
+
+```{r exercise-sitting-scatterplot}
+# Creating a scatterplot to compare weekly recreational exercise with
+# daily sitting time and see if more exercise is associated with less sitting
+# Each point represents one participant
+# The x-axis shows moderate-equivalent exercise minutes per week
+# The y-axis shows reported daily sitting hours
+
+ggplot(analysis_data, aes(x = total_weekly_exercise, y = sitting_hours)) +
+  geom_point(alpha = 0.3, color = "steelblue") +
+  labs(
+    title = "Weekly Recreational Exercise vs. Daily Sitting Time",
+    x = "Weekly Exercise (Moderate-Equivalent Minutes)",
+    y = "Daily Sitting Time (Hours)"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The scatterplot shows that participants with similar amounts of weekly recreational exercise can report very different amounts of daily sitting time. There is no obvious linear trend, suggesting that exercising more does not necessarily mean someone spends less time sitting. Most participants are concentrated toward the lower end of weekly exercise, while a small number reported exceptionally high exercise totals. These extreme values also make it harder to see the distribution of participants with more typical exercise levels.
+
+```{r exercise-sitting-zoomed}
+# Creating a closer view of the exercise and sitting time scatterplot
+# Focusing on 0 to 1500 moderate-equivalent exercise minutes per week
+# This makes it easier to see participants with more typical exercise totals
+# The underlying data stays unchanged and no participants are removed
+
+ggplot(analysis_data, aes(x = total_weekly_exercise, y = sitting_hours)) +
+  geom_point(alpha = 0.3, color = "steelblue") +
+  coord_cartesian(xlim = c(0, 1500)) +
+  labs(
+    title = "Weekly Exercise vs. Daily Sitting Time (Zoomed)",
+    x = "Weekly Exercise (Moderate-Equivalent Minutes)",
+    y = "Daily Sitting Time (Hours)"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+After zooming in on participants reporting up to 1,500 moderate-equivalent exercise minutes per week, the differences in daily sitting time became easier to see. Even among participants with similar exercise totals, sitting time varies considerably. There is still no obvious linear relationship between recreational exercise and daily sitting time. This supports my reason for investigating sitting time separately rather than assuming people who exercise more also spend less time sitting.
+
+```{r waist-boxplot, fig.width=12, fig.height=5}
+# Comparing waist circumference across sitting groups and exercise levels
+
+ggplot(analysis_data, aes(x = sitting_group, y = BMXWAIST)) +
+  geom_boxplot(fill = "steelblue") +
+  facet_wrap(~ exercise_group) +
+  labs(
+    title = "Waist Circumference by Sitting Time and Exercise Level",
+    x = "Daily Sitting Group",
+    y = "Waist Circumference (cm)"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        plot.title = element_text(hjust = 0.5))
+```
+The boxplots show that participants who reported more daily sitting time generally had higher median waist circumference, even when comparing people within the same recreational exercise category. The largest difference appeared in the Lower Activity group, where median waist circumference increased from 96.3 cm for Low Sitting to 102.6 cm for High Sitting. The Higher Activity group showed a smaller difference, increasing from 92.4 cm to 95.7 cm. However, the distributions overlap considerably, so these results do not mean that everyone who sits more has a larger waist circumference.
+
+```{r waist-median-table}
+# Calculating median waist circumference for each combination of
+# recreational exercise level and daily sitting group
+# This helps me compare the typical waist measurement within each group
+# Median values are in centimeters and are not survey-weighted
+
+waist_medians <- aggregate(
+  BMXWAIST ~ exercise_group + sitting_group,
+  data = analysis_data,
+  FUN = median
+)
+
+# Displaying the median waist circumference for each group
+knitr::kable(
+  waist_medians,
+  digits = 2,
+  col.names = c("Exercise Level", "Sitting Group", "Median Waist (cm)")
+)
+```
+The table shows the median waist circumference for each combination of recreational exercise level and daily sitting time. In the Lower Activity group, median waist circumference increased from 96.30 cm for Low Sitting to 102.60 cm for High Sitting, a difference of 6.30 cm. The Moderate Activity group showed a smaller difference of 4.05 cm, while the Higher Activity group showed a difference of 3.30 cm. Overall, participants who reported more sitting time generally had larger median waist circumferences within the same exercise category. However, these are descriptive comparisons and do not account for differences in age, gender, or exact exercise amounts within each group.
+
+```{r bmi-boxplot, fig.width=12, fig.height=5}
+# Comparing BMI across our three daily sitting groups
+# Low Sitting: Less than 4 hours per day
+# Moderate Sitting: 4 hours to less than 8 hours per day
+# High Sitting: 8 or more hours per day
+# Separating the graphs by recreational exercise level
+# Lower Activity: More than 0 but less than 150 equivalent minutes per week
+# Moderate Activity: 150 to less than 300 equivalent minutes per week
+# Higher Activity: 300 or more equivalent minutes per week
+
+ggplot(analysis_data, aes(x = sitting_group, y = BMXBMI)) +
+  geom_boxplot(fill = "steelblue") +
+  facet_wrap(~ exercise_group) +
+  labs(
+    title = "BMI by Sitting Time and Exercise Level",
+    x = "Daily Sitting Group",
+    y = "Body Mass Index (BMI)"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        plot.title = element_text(hjust = 0.5))
+```
+The BMI boxplots show a similar pattern to what I observed with waist circumference. Participants who reported more daily sitting time generally had higher median BMI measurements within the same recreational exercise category. The difference appears largest in the Lower Activity group, while the Moderate and Higher Activity groups show smaller differences. However, the distributions overlap considerably, and there are several outliers with unusually high BMI measurements. This suggests that sitting time alone does not explain the differences in BMI between participants.
+
+```{r bmi-median-table}
+# Calculating the median BMI for each exercise and sitting group
+# This lets me compare typical BMI values among participants reporting
+# similar exercise levels but different amounts of daily sitting time
+# These are descriptive medians and are not survey-weighted
+
+bmi_medians <- aggregate(
+  BMXBMI ~ exercise_group + sitting_group,
+  data = analysis_data,
+  FUN = median
+)
+
+# Displaying the median BMI values for all nine groups
+knitr::kable(
+  bmi_medians,
+  digits = 2,
+  col.names = c("Exercise Level", "Sitting Group", "Median BMI")
+)
+```
+The table shows that median BMI generally increases as daily sitting time increases within each recreational exercise category. The largest difference appears in the Lower Activity group, where median BMI increases from 27.55 for Low Sitting to 30.25 for High Sitting, a difference of 2.70 BMI units. The Moderate Activity group shows a smaller difference of 0.85 BMI units, while the Higher Activity group shows a difference of 0.90 BMI units. These results are consistent with the waist circumference comparisons, although they are descriptive and do not account for differences in age, gender, or exact exercise amounts within each group.
+
+## Statistical Analysis
+
+To investigate whether daily sitting time is associated with waist circumference and BMI, I used survey-weighted linear regression models. Unlike the earlier descriptive comparisons, these models allow me to account for weekly recreational exercise, age, and gender at the same time.
+
+Because NHANES uses a complex sampling design, I included the survey sampling weights, strata, and primary sampling units in my analysis. I used waist circumference as my primary outcome and BMI as my secondary outcome.
+
+```{r survey-design}
+# Creating easier-to-read variable names for the regression analysis
+# Keeping the original NHANES variables unchanged
+# sitting_hours: Daily sitting time in hours instead of minutes
+# BMI: Body mass index
+# waist: Waist circumference in centimeters
+# age: Participant age in years
+# gender: Recorded gender (1 = Male, 2 = Female)
+
+project_data$sitting_hours <- project_data$PAD680 / 60
+project_data$BMI <- project_data$BMXBMI
+project_data$waist <- project_data$BMXWAIST
+project_data$age <- project_data$RIDAGEYR
+project_data$gender <- project_data$RIAGENDR
+
+# Creating the survey design using the NHANES sampling information
+# WTMEC2YR: Two-year examination sampling weights
+# SDMVSTRA: Survey strata
+# SDMVPSU: Primary sampling units
+
+nhanes_design <- svydesign(
+  id = ~SDMVPSU,
+  strata = ~SDMVSTRA,
+  weights = ~WTMEC2YR,
+  nest = TRUE,
+  data = project_data
+)
+
+# Keeping adults who reported recreational exercise and have complete
+# sitting time, BMI, waist circumference, age, and gender information
+# This matches the 2476 participants used in our exploratory analysis
+
+nhanes_analysis <- subset(
+  nhanes_design,
+  total_weekly_exercise > 0 &
+    !is.na(total_weekly_exercise) &
+    !is.na(sitting_hours) &
+    !is.na(BMI) &
+    !is.na(waist) &
+    !is.na(age) &
+    !is.na(gender)
+)
+
+# Checking the number of participants in our survey analysis
+nrow(nhanes_analysis$variables)
+```
+
+```{r waist-regression}
+# Examining whether daily sitting time is associated with waist circumference
+# while accounting for recreational exercise, age, and gender
+# waist: Waist circumference in centimeters
+# sitting_hours: Reported daily sitting time in hours
+# total_weekly_exercise: Moderate-equivalent exercise minutes per week
+# age: Participant age in years
+# gender: Recorded gender (1 = Male, 2 = Female)
+
+waist_model <- svyglm(
+  waist ~ sitting_hours + total_weekly_exercise +
+    age + factor(gender),
+  design = nhanes_analysis
+)
+
+# Displaying the regression coefficients, standard errors, and p-values
+summary(waist_model)
+
+# Checking the 95% confidence intervals for each coefficient
+confint(waist_model)
+```
+The survey-weighted regression showed a statistically significant positive association between daily sitting time and waist circumference. For each additional hour of sitting per day, waist circumference was estimated to be approximately 0.48 cm higher after accounting for weekly recreational exercise, age, and gender. The p-value was less than 0.001, and the 95% confidence interval ranged from 0.32 to 0.65 cm. Since the confidence interval does not include zero, this provides evidence of a positive association between sitting time and waist circumference. However, because this is an observational study, the results do not establish that sitting causes an increase in waist circumference.
+
+```{r bmi-regression}
+# Examining whether daily sitting time is associated with BMI
+# while accounting for recreational exercise, age, and gender
+# BMI: Body mass index measured in kg/m²
+# sitting_hours: Reported daily sitting time in hours
+# total_weekly_exercise: Moderate-equivalent exercise minutes per week
+# age: Participant age in years
+# gender: Recorded gender (1 = Male, 2 = Female)
+
+bmi_model <- svyglm(
+  BMI ~ sitting_hours + total_weekly_exercise +
+    age + factor(gender),
+  design = nhanes_analysis
+)
+
+# Displaying the regression coefficients, standard errors, and p-values
+summary(bmi_model)
+
+# Checking the 95% confidence intervals for each coefficient
+confint(bmi_model)
+```
+The survey-weighted BMI regression showed a statistically significant positive association between daily sitting time and BMI. For each additional hour of sitting per day, BMI was estimated to be approximately 0.19 units higher after accounting for weekly recreational exercise, age, and gender. The p-value was less than 0.001, and the 95% confidence interval ranged from 0.12 to 0.25 BMI units. Similar to the waist circumference results, this suggests that sitting time is associated with body measurements even among adults who report recreational exercise. However, these findings represent associations and do not establish causation.
+
+## Sensitivity Analysis
+
+To check whether my regression results were influenced by unusually high exercise or sitting-time values, I performed additional sensitivity analyses. I compared the original regression models with models that excluded participants reporting more than 2,000 moderate-equivalent exercise minutes per week or more than 16 hours of sitting per day.
+
+I also tested whether the association between sitting time and body measurements changed depending on recreational exercise levels, and whether the relationship followed a curved rather than a straight-line pattern. These additional analyses helped me evaluate how consistent my main findings were under different modeling assumptions.
+
+```{r exercise-sensitivity}
+# Creating a survey subset to check whether unusually high exercise totals
+# influence the relationship between sitting time and body measurements
+# Keeping participants reporting 2000 or fewer equivalent exercise minutes
+# per week and temporarily excluding those reporting more than 2000
+# This cutoff is exploratory and is not an official NHANES classification
+
+nhanes_limited <- subset(
+  nhanes_analysis,
+  total_weekly_exercise <= 2000
+)
+
+# Checking how many participants remain after excluding extreme exercise totals
+nrow(nhanes_limited$variables)
+
+# Rerunning the waist circumference regression using the restricted sample
+# to compare its results with our original waist circumference model
+
+waist_model_limited <- svyglm(
+  waist ~ sitting_hours + total_weekly_exercise +
+    age + factor(gender),
+  design = nhanes_limited
+)
+
+# Displaying the updated waist circumference regression results
+summary(waist_model_limited)
+```
+After excluding the 48 participants who reported more than 2,000 moderate-equivalent exercise minutes per week, the sitting-time coefficient changed from 0.481 to 0.485 cm per hour. The association remained statistically significant, with a p-value below 0.001. Since the coefficient changed by less than 1%, this suggests that the relationship between daily sitting time and waist circumference was not primarily driven by participants reporting extremely high exercise totals. The 2,000-minute cutoff was chosen as an exploratory sensitivity check rather than an official NHANES threshold.
+
+```{r bmi-exercise-sensitivity}
+# Checking whether extremely high exercise totals influence the BMI regression
+# Using the same restricted sample of 2428 participants
+# Participants reporting over 2000 moderate-equivalent minutes are excluded
+# Comparing the sitting-time coefficient with our original BMI model
+
+bmi_model_limited <- svyglm(
+  BMI ~ sitting_hours + total_weekly_exercise +
+    age + factor(gender),
+  design = nhanes_limited
+)
+
+# Displaying the BMI regression results for the restricted sample
+summary(bmi_model_limited)
+```
+After excluding participants reporting more than 2,000 moderate-equivalent exercise minutes per week, the sitting-time coefficient in the BMI regression changed from 0.187 to 0.189 BMI units per hour. The association remained statistically significant, with a p-value below 0.001. This small change suggests that the positive association between sitting time and BMI was not primarily influenced by unusually high exercise totals. However, weekly exercise was no longer statistically significant at the 0.05 level in the restricted model, even though its estimated coefficient remained similar.
+
+```{r sitting-sensitivity}
+# Checking whether unusually high sitting times influence our results
+# Low, moderate, and high sitting groups remain unchanged
+# Temporarily excluding participants who report over 16 hours of sitting
+# per day, while keeping participants who report 16 hours or less
+# The 16-hour cutoff is exploratory, not an official NHANES threshold
+
+nhanes_sitting_limited <- subset(
+  nhanes_analysis,
+  sitting_hours <= 16
+)
+
+# Checking how many participants remain after excluding high sitting times
+nrow(nhanes_sitting_limited$variables)
+
+# Rerunning the waist circumference regression using the restricted sample
+# to compare its results with our original waist circumference model
+
+waist_model_sitting_limited <- svyglm(
+  waist ~ sitting_hours + total_weekly_exercise +
+    age + factor(gender),
+  design = nhanes_sitting_limited
+)
+
+# Displaying the updated waist circumference regression results
+summary(waist_model_sitting_limited)
+```
+After excluding the six participants who reported sitting for more than 16 hours per day, the sitting-time coefficient increased slightly from 0.481 to 0.488 cm per hour. The association remained statistically significant, with a p-value below 0.001. Since the coefficient changed by approximately 1.3%, this suggests that the positive association between daily sitting time and waist circumference was not primarily influenced by participants reporting exceptionally high sitting times. The 16-hour cutoff was selected as an exploratory sensitivity check rather than an official NHANES threshold.
+
+```{r bmi-sitting-sensitivity}
+# Checking whether unusually high sitting times influence our BMI results
+# Using the same restricted sample of 2470 participants
+# Keeping participants reporting 16 or fewer hours of sitting per day
+# Comparing the sitting-time coefficient with our original BMI model
+
+bmi_model_sitting_limited <- svyglm(
+  BMI ~ sitting_hours + total_weekly_exercise +
+    age + factor(gender),
+  design = nhanes_sitting_limited
+)
+
+# Displaying the updated BMI regression results
+summary(bmi_model_sitting_limited)
+```
+After excluding the six participants who reported sitting for more than 16 hours per day, the sitting-time coefficient in the BMI regression increased slightly from 0.187 to 0.189 BMI units per hour. The association remained statistically significant, with a p-value below 0.001. Since the coefficient changed by less than 1%, this suggests that the positive association between daily sitting time and BMI was not primarily driven by participants reporting unusually high sitting times.
+
+```{r waist-interaction}
+# Testing whether weekly recreational exercise changes the association
+# between daily sitting time and waist circumference
+# The * includes sitting time, weekly exercise, and their interaction
+# A negative interaction estimate suggests the sitting-time association
+# becomes smaller as weekly exercise increases
+# This tests differences in association, not whether exercise causes protection
+
+waist_interaction <- svyglm(
+  waist ~ sitting_hours * total_weekly_exercise +
+    age + factor(gender),
+  design = nhanes_analysis
+)
+
+# Checking the coefficients and p-values for the interaction model
+summary(waist_interaction)
+
+# Checking whether the 95% confidence interval includes zero
+confint(waist_interaction)
+```
+I also tested whether weekly recreational exercise changed the relationship between daily sitting time and waist circumference by including an interaction term in the regression model. The interaction coefficient was negative (-0.000435), suggesting that the association between sitting time and waist circumference may become smaller as exercise increases. However, the interaction was not statistically significant (p = 0.124), and its 95% confidence interval ranged from -0.001012 to 0.000142, which includes zero. Therefore, I did not find sufficient evidence that recreational exercise changes the association between sitting time and waist circumference.
+
+```{r bmi-interaction}
+# Testing whether weekly recreational exercise changes the association
+# between daily sitting time and BMI
+# The * includes sitting time, weekly exercise, and their interaction
+# A negative interaction coefficient suggests the sitting-time association
+# becomes smaller as weekly exercise increases
+# This tests whether the association differs, not whether exercise protects
+# participants from the effects of sitting
+
+bmi_interaction <- svyglm(
+  BMI ~ sitting_hours * total_weekly_exercise +
+    age + factor(gender),
+  design = nhanes_analysis
+)
+
+# Checking the regression coefficients and p-values
+summary(bmi_interaction)
+
+# Checking the 95% confidence intervals for each coefficient
+confint(bmi_interaction)
+```
+I also tested whether weekly recreational exercise changed the relationship between daily sitting time and BMI. The interaction coefficient was slightly negative (-0.00004888), but it was not statistically significant (p = 0.618). The 95% confidence interval ranged from -0.00026084 to 0.00016307, which includes zero. Similar to the waist circumference interaction model, I did not find sufficient evidence that recreational exercise changes the association between sitting time and BMI. These results do not establish that exercise has no protective effect, only that a significant interaction was not detected in this analysis.
+
+```{r waist-quadratic}
+# Checking whether the relationship between sitting time and waist
+# circumference is curved rather than following a straight line
+# sitting_hours: Daily sitting time measured in hours
+# I(sitting_hours^2): Squared sitting time, allowing for curvature
+# A significant squared term would provide evidence of a curved relationship
+# The model also accounts for weekly exercise, age, and gender
+
+waist_quadratic <- svyglm(
+  waist ~ sitting_hours + I(sitting_hours^2) +
+    total_weekly_exercise + age + factor(gender),
+  design = nhanes_analysis
+)
+
+# Checking the coefficients and p-values for the quadratic model
+summary(waist_quadratic)
+```
+I tested whether the relationship between daily sitting time and waist circumference was curved rather than linear by adding a squared sitting-time term to the regression model. The squared term had a coefficient of -0.009666 and was not statistically significant (p = 0.830). This means I did not find sufficient evidence of a quadratic relationship between sitting time and waist circumference. Based on these results, I kept the original linear regression as my primary model, although other nonlinear patterns may still exist.
+
+```{r bmi-quadratic}
+# Checking whether the relationship between sitting time and BMI
+# is curved rather than following a straight line
+# sitting_hours: Daily sitting time measured in hours
+# I(sitting_hours^2): Squared sitting time, allowing for curvature
+# A significant squared term would provide evidence of a curved relationship
+# The model also accounts for weekly exercise, age, and gender
+
+bmi_quadratic <- svyglm(
+  BMI ~ sitting_hours + I(sitting_hours^2) +
+    total_weekly_exercise + age + factor(gender),
+  design = nhanes_analysis
+)
+
+# Checking the coefficients and p-values for the quadratic model
+summary(bmi_quadratic)
+```
+I also tested whether the relationship between daily sitting time and BMI was curved by adding a squared sitting-time term to the regression model. The squared term had a coefficient of 0.009939 and was not statistically significant (p = 0.628). Similar to the waist circumference model, I did not find sufficient evidence of a quadratic relationship between sitting time and BMI. Because neither quadratic test found statistically significant curvature, I kept the original linear regression models for my main analysis.
+
+## Discussion
+
+The purpose of this project was to investigate whether daily sitting time is associated with BMI and waist circumference among adults who report recreational exercise. I was particularly interested in whether people who exercise similar amounts might still have different body measurements depending on how much time they spend sitting.
+
+My exploratory analysis showed that participants with similar weekly exercise totals often reported very different amounts of daily sitting time. When I compared participants within the same exercise categories, those who reported more sitting generally had higher median BMI and waist circumference measurements. The differences were most noticeable in the Lower Activity group.
+
+The survey-weighted regression results supported these observations. After accounting for weekly recreational exercise, age, and gender, each additional hour of sitting was associated with approximately 0.48 cm greater waist circumference and 0.19 higher BMI. Both associations were statistically significant, suggesting that sitting time may provide additional information about body measurements beyond the amount of recreational exercise someone reports.
+
+I also wanted to investigate whether exercising more changed the relationship between sitting time and these measurements. Although the interaction coefficients were negative for both outcomes, neither was statistically significant. This means I did not find sufficient evidence that the relationship between sitting time and body measurements becomes weaker as recreational exercise increases.
+
+The sensitivity analyses showed that my main results remained relatively stable after excluding participants who reported unusually high exercise totals or sitting times. I also tested for curved relationships, but neither quadratic model showed statistically significant evidence of curvature. These results gave me more confidence that my main findings were not primarily driven by the extreme values I investigated.
+
+However, there are several limitations to consider. NHANES is an observational, cross-sectional survey, meaning these results cannot establish that sitting causes higher BMI or waist circumference. Recreational exercise and sitting time were self-reported, so participants may not have remembered or estimated their activity accurately. My exercise variable also focused on recreational activity rather than all physical activity, such as exercise performed at work or while traveling. Additionally, BMI and waist circumference are useful body measurements, but they do not provide a complete picture of someone's health. Another limitation is that my regression models accounted for recreational exercise, age, and gender, but did not include other potentially important factors such as diet, occupation, sleep habits, or underlying health conditions. These factors could influence the relationships observed in my analysis.
+
+Overall, my findings suggest that recreational exercise and daily sitting time should be considered separately when examining body measurements. Reporting regular exercise does not necessarily mean someone spends little time sitting, and greater sitting time was associated with higher BMI and waist circumference in this analysis.
+
+## Conclusion
+
+This project investigated whether daily sitting time was associated with BMI and waist circumference among adults who reported recreational exercise, using data from the CDC's 2017–2018 NHANES survey.
+
+My analysis found that greater daily sitting time was associated with higher BMI and waist circumference, even after accounting for weekly recreational exercise, age, and gender. For every additional hour of sitting per day, the regression models estimated approximately 0.48 cm greater waist circumference and 0.19 higher BMI. Both associations were statistically significant and remained relatively stable during my sensitivity analyses.
+
+Although I investigated whether exercising more weakened these associations, neither interaction test was statistically significant. Therefore, I could not conclude that the relationship between sitting time and body measurements differed depending on recreational exercise levels.
+
+Overall, this project showed me that recreational exercise and sedentary behavior are worth examining separately. Someone can report exercising regularly while still spending a considerable amount of time sitting throughout the day. While my findings do not establish causation, they suggest that sitting time may provide useful additional information when examining BMI and waist circumference among physically active adults.
+
+## References
+
+Centers for Disease Control and Prevention (CDC), National Center for Health Statistics. (2017–2018). *National Health and Nutrition Examination Survey (NHANES): Physical Activity Questionnaire (PAQ_J).* https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/PAQ_J.htm
+
+Centers for Disease Control and Prevention (CDC), National Center for Health Statistics. (2017–2018). *National Health and Nutrition Examination Survey (NHANES): Body Measures (BMX_J).* https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/BMX_J.htm
+
+Centers for Disease Control and Prevention (CDC), National Center for Health Statistics. (2017–2018). *National Health and Nutrition Examination Survey (NHANES): Demographics (DEMO_J).* https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/DEMO_J.htm
+
