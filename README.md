@@ -1,6 +1,6 @@
 # The Sedentary Athlete Paradox
 
-**[View Full Research Report](https://saam-kavusi.github.io/sedentary-athlete-paradox/report.html)**
+**[View Full Research Report](https://saam-kavusi.github.io/sedentary-athlete-paradox/Report.html)**
 
 Among adults who exercise, do those who sit longer also have larger waist measurements or higher BMI?
 
