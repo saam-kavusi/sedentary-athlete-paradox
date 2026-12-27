@@ -1,5 +1,7 @@
 # The Sedentary Athlete Paradox
 
+**[View Full Research Report](https://saam-kavusi.github.io/sedentary-athlete-paradox/report.html)**
+
 Among adults who exercise, do those who sit longer also have larger waist measurements or higher BMI?
 
 I analyzed **2,476 adults** who reported recreational exercise in the 2017–2018 National Health and Nutrition Examination Survey (NHANES). I compared people of similar age, sex and weekly recreational exercise using survey-weighted regression in R.
